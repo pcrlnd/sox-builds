@@ -37,8 +37,9 @@ jobs:
             ''|*[!0-9A-Za-z._+-]*) echo "bad version: $v"; exit 1;; esac
           url="https://codeberg.org/sox_ng/sox_ng/releases/download/sox_ng-${v}/sox_ng-${v}.tar.gz"
           curl -fsSL --retry 3 -o src.tar.gz "$url"
-          tar -tzf src.tar.gz | head -3
-          tar -tzf src.tar.gz | grep -qE '^[^/]+/configure$' \
+          tar -tzf src.tar.gz > list.txt
+          head -3 list.txt
+          grep -qE '^[^/]+/configure$' list.txt \
             || { echo "tarball has no configure script"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "url=$url" >> "$GITHUB_OUTPUT"
