@@ -1,0 +1,230 @@
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "sox_ng release tag to build (e.g. 14.9.0.1, with or without the sox_ng- prefix)"
+        required: true
+        default: "14.9.0.1"
+
+env:
+  # Flags shared by all platforms: no optional libraries, no external deps.
+  SOX_FLAGS: >-
+    --disable-shared --enable-static --disable-openmp --disable-symlinks
+    --without-ffmpeg --without-libltdl --without-magic --without-png
+    --without-fftw --without-speexdsp --without-ladspa --without-mad
+    --without-id3tag --without-lame --without-twolame --without-oggvorbis
+    --without-opus --without-flac --without-amrwb --without-amrnb
+    --without-wavpack --without-sndfile --without-ao --without-alsa
+    --without-pulseaudio --without-oss --without-sndio --without-coreaudio
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      url: ${{ steps.v.outputs.url }}
+    steps:
+      - name: Resolve version and verify the tarball
+        id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          v="${INPUT_VERSION#sox_ng-}"
+          case "$v" in
+            ''|*[!0-9A-Za-z._+-]*) echo "bad version: $v"; exit 1;; esac
+          url="https://codeberg.org/sox_ng/sox_ng/releases/download/sox_ng-${v}/sox_ng-${v}.tar.gz"
+          curl -fsSL --retry 3 -o src.tar.gz "$url"
+          tar -tzf src.tar.gz | head -3
+          tar -tzf src.tar.gz | grep -qE '^[^/]+/configure$' \
+            || { echo "tarball has no configure script"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build in Alpine (musl, static)
+        env:
+          URL: ${{ needs.prepare.outputs.url }}
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD/out:/out" -e URL -e SOX_FLAGS alpine:3 sh -euxc '
+            apk add --no-cache build-base curl tar
+            mkdir /b && cd /b
+            curl -fsSL --retry 3 -o src.tar.gz "$URL"
+            tar -xzf src.tar.gz
+            cd sox_ng-*/
+            ./configure $SOX_FLAGS LDFLAGS="-static"
+            make -j"$(nproc)" LDFLAGS="-all-static"
+            strip src/sox_ng
+            cp src/sox_ng /out/sox-linux-x86_64
+          '
+      - name: Check static and smoke test
+        run: |
+          set -eux
+          cd out
+          file sox-linux-x86_64
+          ! ldd sox-linux-x86_64
+          ./sox-linux-x86_64 --version
+          s=./sox-linux-x86_64
+          $s -n -t wav - synth 1 sine 440 | $s -t wav - -t wav - speed 1.04 | $s -t wav - -n stat
+          $s -n -t wav - synth 1 sine 440 | $s -t wav - -t wav - tempo 1.04 rate 48000 | $s -t wav - -n stat
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sox-linux-x86_64
+          path: out/sox-linux-x86_64
+          if-no-files-found: error
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            make
+            curl
+            tar
+            file
+      - name: Build
+        env:
+          URL: ${{ needs.prepare.outputs.url }}
+        run: |
+          set -eux
+          mkdir -p "$GITHUB_WORKSPACE/out" /tmp/b && cd /tmp/b
+          curl -fsSL --retry 3 -o src.tar.gz "$URL"
+          tar -xzf src.tar.gz
+          cd sox_ng-*/
+          ./configure $SOX_FLAGS LDFLAGS="-static -static-libgcc"
+          make -j"$(nproc)" LDFLAGS="-all-static"
+          strip src/sox_ng.exe
+          cp src/sox_ng.exe "$GITHUB_WORKSPACE/out/sox-windows-x86_64.exe"
+      - name: Check imports and smoke test
+        run: |
+          set -eux
+          cd "$GITHUB_WORKSPACE/out"
+          objdump -p sox-windows-x86_64.exe | grep 'DLL Name' | sort -u | tee dlls.txt
+          # Only Windows system DLLs may be imported (no libgcc/libwinpthread/etc.)
+          if grep -viE 'DLL Name: (KERNEL32|msvcrt|USER32|ADVAPI32|SHELL32|WS2_32|WINMM|ole32|GDI32|SHLWAPI|ucrtbase|api-ms-win-[a-z0-9-]+|bcrypt|CRYPT32|OLEAUT32)\.dll' dlls.txt; then
+            echo "unexpected DLL imports"; exit 1
+          fi
+          rm dlls.txt
+          s=./sox-windows-x86_64.exe
+          $s --version
+          $s -n -t wav - synth 1 sine 440 | $s -t wav - -t wav - speed 1.04 | $s -t wav - -n stat
+          $s -n -t wav - synth 1 sine 440 | $s -t wav - -t wav - tempo 1.04 rate 48000 | $s -t wav - -n stat
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sox-windows-x86_64
+          path: out/sox-windows-x86_64.exe
+          if-no-files-found: error
+
+  macos:
+    needs: prepare
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - name: Build arm64 and x86_64 slices
+        env:
+          URL: ${{ needs.prepare.outputs.url }}
+        run: |
+          set -eux
+          mkdir -p out build && cd build
+          curl -fsSL --retry 3 -o src.tar.gz "$URL"
+          tar -xzf src.tar.gz
+          src="$(echo "$PWD"/sox_ng-*/)"
+          build_triple="$("$src/config.guess")"
+          for arch in arm64 x86_64; do
+            case $arch in arm64) host=aarch64-apple-darwin;; x86_64) host=x86_64-apple-darwin;; esac
+            mkdir "b-$arch" && (
+              cd "b-$arch"
+              "$src/configure" --build="$build_triple" --host="$host" $SOX_FLAGS \
+                CC="clang -arch $arch -mmacosx-version-min=11.0" \
+                CFLAGS="-O2" LDFLAGS="-arch $arch -mmacosx-version-min=11.0"
+              make -j"$(sysctl -n hw.ncpu)"
+              strip src/sox_ng
+            )
+          done
+          lipo -create b-arm64/src/sox_ng b-x86_64/src/sox_ng -output ../out/sox-macos-universal
+          cd ../out
+          codesign -s - -f sox-macos-universal
+          lipo -info sox-macos-universal
+          codesign -dv sox-macos-universal
+      - name: Check libraries and smoke test
+        run: |
+          set -eux
+          cd out
+          for a in arm64 x86_64; do
+            otool -arch $a -L sox-macos-universal
+            # Only /usr/lib and /System libraries are allowed.
+            if otool -arch $a -L sox-macos-universal | tail -n +2 | grep -vE '^\s+(/usr/lib/|/System/Library/)'; then
+              echo "unexpected library"; exit 1
+            fi
+          done
+          s=./sox-macos-universal
+          $s --version
+          $s -n -t wav - synth 1 sine 440 | $s -t wav - -t wav - speed 1.04 | $s -t wav - -n stat
+          $s -n -t wav - synth 1 sine 440 | $s -t wav - -t wav - tempo 1.04 rate 48000 | $s -t wav - -n stat
+          # x86_64 slice under Rosetta, only if available
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            a="arch -x86_64 $s"
+            $a --version
+            $s -n -t wav - synth 1 sine 440 | $a -t wav - -t wav - speed 1.04 | $a -t wav - -n stat
+          else
+            echo "Rosetta not available; x86_64 slice not run"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sox-macos-universal
+          path: out/sox-macos-universal
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, linux, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          set -eux
+          cd artifacts
+          ls -l
+          sha256sum sox-windows-x86_64.exe sox-linux-x86_64 sox-macos-universal | tee SHA256SUMS
+      - name: Release notes
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          URL: ${{ needs.prepare.outputs.url }}
+        run: |
+          {
+            echo "sox_ng ${VERSION} built without optional libraries (see README)."
+            echo
+            echo "Source: ${URL}"
+            echo "Upstream: https://codeberg.org/sox_ng/sox_ng/releases/tag/sox_ng-${VERSION}"
+            echo "Build date: $(date -u +%Y-%m-%d)"
+          } > notes.md
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.version }}
+          name: sox_ng ${{ needs.prepare.outputs.version }}
+          body_path: notes.md
+          files: |
+            artifacts/sox-windows-x86_64.exe
+            artifacts/sox-linux-x86_64
+            artifacts/sox-macos-universal
+            artifacts/SHA256SUMS

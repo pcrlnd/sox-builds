@@ -1,0 +1,11 @@
+# local build / scratch output
+build/
+dist/
+out/
+*.tar.gz
+*.o
+*.exe
+sox-linux-x86_64
+sox-macos-universal
+SHA256SUMS
+.DS_Store

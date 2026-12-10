@@ -1,0 +1,16 @@
+This repository contains only build scripts (GitHub Actions workflow) and
+documentation for building sox_ng. It contains no sox_ng source code.
+
+The binaries published in the releases are built from sox_ng
+(https://codeberg.org/sox_ng/sox_ng) and are distributed under the
+sox_ng licence: the GNU General Public License, version 2 or (at your option)
+any later version, with some components (libsox_ng) under the GNU Lesser
+General Public License. See the COPYING file and the licence notes in the
+sox_ng source tarball of the corresponding release for the authoritative
+terms:
+
+  https://codeberg.org/sox_ng/sox_ng/src/branch/main/COPYING
+
+The exact corresponding source of each release is the tarball linked in the
+release notes. Nothing in this repository changes or adds to the sox_ng
+licence terms.
