@@ -7,7 +7,7 @@
 #   PREFIX  absolute install prefix (on Windows a mixed path like D:/a/x) (headers, lib/*.a, lib/pkgconfig/*.pc)
 #   HOST    optional autoconf host triplet for cross builds, e.g.
 #           aarch64-apple-darwin, x86_64-apple-darwin, x86_64-w64-mingw32.
-#           Leave empty for a native build (Alpine/musl, MSYS2 MINGW64).
+#           Leave empty for a native build (Alpine/musl, MSYS2 UCRT64).
 #
 # Environment (all optional): CC, CFLAGS, CPPFLAGS, LDFLAGS (e.g. on macOS
 # CC="clang -arch arm64 -mmacosx-version-min=11.0"), JOBS, DEPS_WORK (scratch
@@ -194,7 +194,13 @@ build_libgnurx() {  # POSIX regex for libmagic on Windows
 
 build_libogg() { unpack libogg; cd "$SRC"; autotools; }
 
-build_libvorbis() { unpack libvorbis; cd "$SRC"; autotools --disable-docs --disable-examples --disable-oggtest; }
+build_libvorbis() {
+  unpack libvorbis; cd "$SRC"
+  # 1.3.7's configure adds -force_cpusubtype_ALL on darwin; current Apple ld rejects it.
+  sed 's/-force_cpusubtype_ALL//g' configure >configure.tmp && cat configure.tmp >configure && rm configure.tmp
+  if grep -q -- -force_cpusubtype_ALL configure; then echo "libvorbis patch failed" >&2; exit 1; fi
+  autotools --disable-docs --disable-examples --disable-oggtest
+}
 
 build_flac() {
   unpack flac; cd "$SRC"

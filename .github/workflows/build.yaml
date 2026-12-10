@@ -106,10 +106,10 @@ jobs:
     steps:
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gcc
             make
             curl
             tar
@@ -212,10 +212,10 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Restore dependency cache
         id: deps
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: deps/prefix
           key: deps-linux-x86_64-${{ hashFiles('scripts/build-deps.sh') }}
@@ -229,7 +229,7 @@ jobs:
           '
       - name: Save dependency cache
         if: steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: deps/prefix
           key: deps-linux-x86_64-${{ hashFiles('scripts/build-deps.sh') }}
@@ -282,15 +282,15 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-pkgconf
-            mingw-w64-x86_64-python
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python
             make
             curl
             tar
@@ -300,10 +300,10 @@ jobs:
         run: echo "PREFIX=$(cygpath -m "$GITHUB_WORKSPACE")/deps/prefix" >> "$GITHUB_ENV"
       - name: Restore dependency cache
         id: deps
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: deps/prefix
-          key: deps-windows-x86_64-${{ hashFiles('scripts/build-deps.sh') }}
+          key: deps-windows-ucrt64-x86_64-${{ hashFiles('scripts/build-deps.sh') }}
       - name: Build static dependencies
         if: steps.deps.outputs.cache-hit != 'true'
         run: |
@@ -311,10 +311,10 @@ jobs:
           DEPS_WORK=/tmp/deps-work sh scripts/build-deps.sh "$PREFIX"
       - name: Save dependency cache
         if: steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: deps/prefix
-          key: deps-windows-x86_64-${{ hashFiles('scripts/build-deps.sh') }}
+          key: deps-windows-ucrt64-x86_64-${{ hashFiles('scripts/build-deps.sh') }}
       - name: Build sox_ng
         env:
           URL: ${{ needs.prepare.outputs.url }}
@@ -365,12 +365,12 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Tools
         run: brew install pkgconf
       - name: Restore dependency cache
         id: deps
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/deps
           key: deps-macos-universal-${{ hashFiles('scripts/build-deps.sh') }}
@@ -389,7 +389,7 @@ jobs:
           done
       - name: Save dependency cache
         if: steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/deps
           key: deps-macos-universal-${{ hashFiles('scripts/build-deps.sh') }}

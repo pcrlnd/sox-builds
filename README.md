@@ -30,6 +30,9 @@ two variants of every platform build:
 | `sox-macos-universal-full` | full; arm64 + x86_64, macOS 11+, system libraries and frameworks only, ad-hoc signed |
 | `SHA256SUMS` | `sha256sum` format, covers the six binaries |
 
+Both Windows builds use the Universal C Runtime (MSYS2 UCRT64), which is part
+of Windows 10 and later.
+
 The release tag is the sox_ng version (for example `14.9.0.1`), the release
 name is `sox_ng <version>`, and the body links the source and gives the build
 date. The binary is the upstream `sox_ng` program under the name `sox-<platform>`.
@@ -60,7 +63,7 @@ summaries are uploaded as workflow artifacts (`configure-summary-*`).
 `scripts/build-deps.sh PREFIX [HOST]` is the source of truth for what is in
 them: it downloads pinned upstream tarballs (SHA-256 verified), builds them
 static-only into one prefix with their own build systems, and is shared by
-the Linux (Alpine/musl), Windows (MSYS2 MINGW64) and macOS (one prefix per
+the Linux (Alpine/musl), Windows (MSYS2 UCRT64) and macOS (one prefix per
 architecture, `--host` plus `-arch` flags) jobs. Libraries (versions as
 pinned in the script):
 
