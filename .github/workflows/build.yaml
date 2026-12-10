@@ -19,6 +19,23 @@ env:
     --without-wavpack --without-sndfile --without-ao --without-alsa
     --without-pulseaudio --without-oss --without-sndio --without-coreaudio
 
+  # Flags shared by the "full" builds: every optional library linked in
+  # statically.  Each wanted library is --with-xxx=yes so that configure FAILS
+  # if it is not found instead of silently skipping it (libopusenc and the
+  # mp3 umbrella cannot be forced; scripts/check-configure-summary.sh covers
+  # those).  Not wanted: ladspa (needs libltdl/dlopen, impossible in a static
+  # binary), ao, pulseaudio, sndio (shared-library only / daemons).  Curl vs
+  # wget for URLs is left at sox's default; ffmpeg is the external program.
+  # Per-platform device flags are added in each job.
+  SOX_FULL_FLAGS: >-
+    --disable-shared --enable-static --disable-openmp --disable-symlinks
+    --with-ffmpeg --without-libltdl --without-ladspa --without-ao
+    --without-pulseaudio --without-sndio --without-sunaudio
+    --with-magic=yes --with-png=yes --with-fftw=yes --with-speexdsp=yes
+    --with-mad=yes --with-id3tag=yes --with-lame=yes --with-twolame=yes
+    --with-oggvorbis=yes --with-opus=yes --with-flac=yes --with-amrwb=yes
+    --with-amrnb=yes --with-wavpack=yes --with-sndfile=yes
+
 jobs:
   prepare:
     runs-on: ubuntu-latest
@@ -191,8 +208,255 @@ jobs:
           path: out/sox-macos-universal
           if-no-files-found: error
 
+  linux-full:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore dependency cache
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: deps/prefix
+          key: deps-linux-x86_64-${{ hashFiles('scripts/build-deps.sh') }}
+      - name: Build static dependencies in Alpine
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p deps
+          docker run --rm -v "$PWD/scripts:/scripts:ro" -v "$PWD/deps:/deps" alpine:3 sh -euxc '
+            apk add --no-cache build-base curl tar xz bzip2 pkgconf python3 linux-headers
+            DEPS_WORK=/tmp/deps-work sh /scripts/build-deps.sh /deps/prefix
+          '
+      - name: Save dependency cache
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps/prefix
+          key: deps-linux-x86_64-${{ hashFiles('scripts/build-deps.sh') }}
+      - name: Build sox_ng in Alpine (musl, static)
+        env:
+          URL: ${{ needs.prepare.outputs.url }}
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD/scripts:/scripts:ro" -v "$PWD/deps:/deps:ro" -v "$PWD/out:/out" \
+            -e URL -e SOX_FULL_FLAGS alpine:3 sh -euxc '
+            apk add --no-cache build-base curl tar pkgconf linux-headers
+            mkdir /b && cd /b
+            curl -fsSL --retry 3 -o src.tar.gz "$URL"
+            tar -xzf src.tar.gz
+            cd sox_ng-*/
+            P=/deps/prefix
+            export PKG_CONFIG="pkg-config --static" PKG_CONFIG_LIBDIR="$P/lib/pkgconfig"
+            ./configure $SOX_FULL_FLAGS --with-alsa=yes --with-oss=yes \
+              --without-coreaudio --without-waveaudio \
+              CPPFLAGS="-I$P/include -I$P/include/opus" LDFLAGS="-L$P/lib -static" \
+              > configure.log 2>&1 || { tail -n 80 configure.log; exit 1; }
+            sed -n "/^BUILD OPTIONS/,\$p" configure.log | tee /out/configure-summary-linux.txt
+            sh /scripts/check-configure-summary.sh /out/configure-summary-linux.txt linux
+            make -j"$(nproc)" LDFLAGS="-L$P/lib -all-static"
+            strip src/sox_ng
+            cp src/sox_ng /out/sox-linux-x86_64-full
+          '
+      - name: Check static and smoke test
+        run: |
+          set -eux
+          cd out
+          file sox-linux-x86_64-full
+          ! ldd sox-linux-x86_64-full
+          sh ../scripts/smoke-full.sh ./sox-linux-x86_64-full
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sox-linux-x86_64-full
+          path: out/sox-linux-x86_64-full
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: configure-summary-linux
+          path: out/configure-summary-linux.txt
+          if-no-files-found: error
+
+  windows-full:
+    needs: prepare
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-python
+            make
+            curl
+            tar
+            xz
+            bzip2
+      - name: Dependency prefix path (mixed Windows form, e.g. D:/a/...)
+        run: echo "PREFIX=$(cygpath -m "$GITHUB_WORKSPACE")/deps/prefix" >> "$GITHUB_ENV"
+      - name: Restore dependency cache
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: deps/prefix
+          key: deps-windows-x86_64-${{ hashFiles('scripts/build-deps.sh') }}
+      - name: Build static dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          DEPS_WORK=/tmp/deps-work sh scripts/build-deps.sh "$PREFIX"
+      - name: Save dependency cache
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps/prefix
+          key: deps-windows-x86_64-${{ hashFiles('scripts/build-deps.sh') }}
+      - name: Build sox_ng
+        env:
+          URL: ${{ needs.prepare.outputs.url }}
+        run: |
+          set -eux
+          mkdir -p "$GITHUB_WORKSPACE/out" /tmp/b && cd /tmp/b
+          curl -fsSL --retry 3 -o src.tar.gz "$URL"
+          tar -xzf src.tar.gz
+          cd sox_ng-*/
+          P="$PREFIX"
+          export PKG_CONFIG="pkg-config --static" PKG_CONFIG_LIBDIR="$P/lib/pkgconfig"
+          # LIBS: libmagic needs the POSIX regex library and shlwapi.
+          ./configure $SOX_FULL_FLAGS --with-waveaudio=yes \
+            --without-alsa --without-oss --without-coreaudio \
+            CPPFLAGS="-I$P/include -I$P/include/opus -DFLAC__NO_DLL" \
+            LDFLAGS="-L$P/lib -static -static-libgcc" LIBS="-lgnurx -lshlwapi" \
+            > configure.log 2>&1 || { tail -n 80 configure.log; exit 1; }
+          sed -n '/^BUILD OPTIONS/,$p' configure.log | tee "$GITHUB_WORKSPACE/out/configure-summary-windows.txt"
+          sh "$GITHUB_WORKSPACE/scripts/check-configure-summary.sh" "$GITHUB_WORKSPACE/out/configure-summary-windows.txt" windows
+          make -j"$(nproc)" LDFLAGS="-L$P/lib -all-static"
+          strip src/sox_ng.exe
+          cp src/sox_ng.exe "$GITHUB_WORKSPACE/out/sox-windows-x86_64-full.exe"
+      - name: Check imports and smoke test
+        run: |
+          set -eux
+          cd "$GITHUB_WORKSPACE/out"
+          objdump -p sox-windows-x86_64-full.exe | grep 'DLL Name' | sort -u | tee dlls.txt
+          # Only Windows system DLLs may be imported (no libgcc/libwinpthread/etc.)
+          if grep -viE 'DLL Name: (KERNEL32|msvcrt|USER32|ADVAPI32|SHELL32|WS2_32|WINMM|ole32|GDI32|SHLWAPI|ucrtbase|api-ms-win-[a-z0-9-]+|bcrypt|CRYPT32|OLEAUT32)\.dll' dlls.txt; then
+            echo "unexpected DLL imports"; exit 1
+          fi
+          rm dlls.txt
+          sh "$GITHUB_WORKSPACE/scripts/smoke-full.sh" ./sox-windows-x86_64-full.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sox-windows-x86_64-full
+          path: out/sox-windows-x86_64-full.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: configure-summary-windows
+          path: out/configure-summary-windows.txt
+          if-no-files-found: error
+
+  macos-full:
+    needs: prepare
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: brew install pkgconf
+      - name: Restore dependency cache
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/deps
+          key: deps-macos-universal-${{ hashFiles('scripts/build-deps.sh') }}
+      - name: Build static dependencies (arm64 and x86_64)
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          for arch in arm64 x86_64; do
+            case $arch in arm64) host=aarch64-apple-darwin;; x86_64) host=x86_64-apple-darwin;; esac
+            # opencore-amr's wrapper is C++, so CXX needs the -arch flag too.
+            CC="clang -arch $arch -mmacosx-version-min=11.0" CFLAGS="-O2" \
+              CXX="clang++ -arch $arch -mmacosx-version-min=11.0" CXXFLAGS="-O2" \
+              LDFLAGS="-arch $arch -mmacosx-version-min=11.0" \
+              DEPS_WORK="$RUNNER_TEMP/deps-work-$arch" \
+              sh scripts/build-deps.sh "$HOME/deps/prefix-$arch" "$host"
+          done
+      - name: Save dependency cache
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/deps
+          key: deps-macos-universal-${{ hashFiles('scripts/build-deps.sh') }}
+      - name: Build arm64 and x86_64 slices
+        env:
+          URL: ${{ needs.prepare.outputs.url }}
+        run: |
+          set -eux
+          mkdir -p out build && cd build
+          curl -fsSL --retry 3 -o src.tar.gz "$URL"
+          tar -xzf src.tar.gz
+          src="$(echo "$PWD"/sox_ng-*/)"
+          build_triple="$("$src/config.guess")"
+          for arch in arm64 x86_64; do
+            case $arch in arm64) host=aarch64-apple-darwin;; x86_64) host=x86_64-apple-darwin;; esac
+            P="$HOME/deps/prefix-$arch"
+            mkdir "b-$arch" && (
+              cd "b-$arch"
+              export PKG_CONFIG="pkg-config --static" PKG_CONFIG_LIBDIR="$P/lib/pkgconfig"
+              "$src/configure" --build="$build_triple" --host="$host" $SOX_FULL_FLAGS \
+                --with-coreaudio=yes --without-alsa --without-oss --without-waveaudio \
+                CC="clang -arch $arch -mmacosx-version-min=11.0" CFLAGS="-O2" \
+                CPPFLAGS="-I$P/include -I$P/include/opus" \
+                LDFLAGS="-L$P/lib -arch $arch -mmacosx-version-min=11.0" \
+                > configure.log 2>&1 || { tail -n 80 configure.log; exit 1; }
+              sed -n '/^BUILD OPTIONS/,$p' configure.log | tee "../../out/configure-summary-macos-$arch.txt"
+              sh "$GITHUB_WORKSPACE/scripts/check-configure-summary.sh" "../../out/configure-summary-macos-$arch.txt" macos
+              make -j"$(sysctl -n hw.ncpu)"
+              strip src/sox_ng
+            )
+          done
+          lipo -create b-arm64/src/sox_ng b-x86_64/src/sox_ng -output ../out/sox-macos-universal-full
+          cd ../out
+          codesign -s - -f sox-macos-universal-full
+          lipo -info sox-macos-universal-full
+          codesign -dv sox-macos-universal-full
+      - name: Check libraries and smoke test
+        run: |
+          set -eux
+          cd out
+          for a in arm64 x86_64; do
+            otool -arch $a -L sox-macos-universal-full
+            # Only /usr/lib and /System libraries are allowed.
+            if otool -arch $a -L sox-macos-universal-full | tail -n +2 | grep -vE '^\s+(/usr/lib/|/System/Library/)'; then
+              echo "unexpected library"; exit 1
+            fi
+          done
+          sh ../scripts/smoke-full.sh ./sox-macos-universal-full
+          # x86_64 slice under Rosetta, only if available
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sh ../scripts/smoke-full.sh ./sox-macos-universal-full arch -x86_64
+          else
+            echo "Rosetta not available; x86_64 slice not run"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sox-macos-universal-full
+          path: out/sox-macos-universal-full
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: configure-summary-macos
+          path: out/configure-summary-macos-*.txt
+          if-no-files-found: error
+
   release:
-    needs: [prepare, linux, windows, macos]
+    needs: [prepare, linux, windows, macos, linux-full, windows-full, macos-full]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -200,20 +464,29 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
+          pattern: sox-*
           merge-multiple: true
       - name: Checksums
         run: |
           set -eux
           cd artifacts
           ls -l
-          sha256sum sox-windows-x86_64.exe sox-linux-x86_64 sox-macos-universal | tee SHA256SUMS
+          sha256sum sox-windows-x86_64.exe sox-linux-x86_64 sox-macos-universal \
+            sox-windows-x86_64-full.exe sox-linux-x86_64-full sox-macos-universal-full | tee SHA256SUMS
       - name: Release notes
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           URL: ${{ needs.prepare.outputs.url }}
         run: |
           {
-            echo "sox_ng ${VERSION} built without optional libraries (see README)."
+            echo "sox_ng ${VERSION}, two variants per platform (see the README):"
+            echo
+            echo "- Minimal (\`sox-windows-x86_64.exe\`, \`sox-linux-x86_64\`, \`sox-macos-universal\`):"
+            echo "  built-in formats (WAV, raw, AIFF, ...) and all effects, no optional libraries."
+            echo "- Full (\`*-full\`): MP3, FLAC, Ogg Vorbis, Opus, WavPack, AMR, MP2, libsndfile formats,"
+            echo "  PNG spectrograms, FFT and more, read and written directly (statically linked); they can"
+            echo "  also use an installed ffmpeg program for any other format. The full binaries are"
+            echo "  distributed under GPL-3.0-or-later terms."
             echo
             echo "Source: ${URL}"
             echo "Upstream: https://codeberg.org/sox_ng/sox_ng/releases/tag/sox_ng-${VERSION}"
@@ -228,4 +501,7 @@ jobs:
             artifacts/sox-windows-x86_64.exe
             artifacts/sox-linux-x86_64
             artifacts/sox-macos-universal
+            artifacts/sox-windows-x86_64-full.exe
+            artifacts/sox-linux-x86_64-full
+            artifacts/sox-macos-universal-full
             artifacts/SHA256SUMS
